@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Hand-Tracking FPS</title>
+    <!-- Tailwind CSS สำหรับตกแต่ง UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js สำหรับสร้างโลก 3D และศัตรู -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe สำหรับ Hand Tracking -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #webcam-video { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 1; transform: scaleX(-1); /* สลับซ้ายขวาให้เหมือนกระจกตอนใช้กล้องหน้า (ปรับแก้ได้ในโค้ดถ้าใช้กล้องหลัง) */ }
+        #game-canvas { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 2; pointer-events: none; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 3; pointer-events: none; }
+        #crosshair { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 40px; height: 40px; pointer-events: none; }
+        .enemy-health { position: absolute; width: 50px; height: 6px; background: red; border: 1px solid white; transform: translate(-50%, -50%); transition: width 0.1s; }
+        .enemy-health-bar { height: 100%; background: #00ff00; width: 100%; }
+        
+        #flash-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: white; opacity: 0; z-index: 4; pointer-events: none; transition: opacity 0.1s; }
+        
+        .menu-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 10; display: flex; flex-direction: column; justify-content: center; align-items: center; pointer-events: auto; }
+    </style>
+</head>
+<body class="text-white">
+
+    <!-- วิดีโอพื้นหลัง (โลกจริง) -->
+    <video id="webcam-video" autoplay playsinline></video>
+    
+    <!-- พื้นที่เรนเดอร์ 3D -->
+    <canvas id="game-canvas"></canvas>
+    
+    <!-- เอฟเฟกต์หน้าจอแฟลชตอนยิง -->
+    <div id="flash-overlay"></div>
+
+    <!-- UI เกมเพลย์ -->
+    <div id="ui-layer" class="hidden">
+        <!-- Crosshair -->
+        <div id="crosshair">
+            <svg viewBox="0 0 100 100" class="w-full h-full text-green-400 drop-shadow-[0_0_5px_rgba(0,255,0,0.8)]">
+                <circle cx="50" cy="50" r="45" fill="none" stroke="currentColor" stroke-width="2"/>
+                <line x1="50" y1="0" x2="50" y2="30" stroke="currentColor" stroke-width="4"/>
+                <line x1="50" y1="100" x2="50" y2="70" stroke="currentColor" stroke-width="4"/>
+                <line x1="0" y1="50" x2="30" y2="50" stroke="currentColor" stroke-width="4"/>
+                <line x1="100" y1="50" x2="70" y2="50" stroke="currentColor" stroke-width="4"/>
+                <circle cx="50" cy="50" r="2" fill="currentColor"/>
+            </svg>
+        </div>
+        
+        <div class="absolute top-4 left-4 text-xl font-bold bg-black/50 p-2 rounded">
+            คะแนน: <span id="score-display" class="text-yellow-400">0</span>
+        </div>
+        
+        <div class="absolute top-4 right-4 text-xl font-bold bg-black/50 p-2 rounded text-right">
+            เวลา: <span id="time-display" class="text-white">60</span>s<br>
+            <span class="text-sm text-gray-300">Level: <span id="level-display">Easy</span></span>
+        </div>
+        
+        <div class="absolute bottom-8 right-8 text-3xl font-bold bg-black/50 p-4 rounded-xl border-2 border-gray-600">
+            กระสุน: <span id="ammo-display" class="text-blue-400">∞</span>
+        </div>
+
+        <div id="hand-status" class="absolute bottom-8 left-8 text-lg bg-black/50 p-2 rounded text-red-400">
+            ไม่พบมือ (ชูมือขึ้นมาหน้ากล้อง)
+        </div>
+    </div>
+
+    <!-- เมนูหลัก -->
+    <div id="main-menu" class="menu-container">
+        <h1 class="text-5xl font-extrabold mb-2 text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500 text-center">AR HAND-TRACK FPS</h1>
+        <p class="mb-8 text-gray-300 text-center max-w-md">เล็งเป้าด้วยการขยับมือถือ <br>ทำท่า "จีบนิ้ว" (นิ้วโป้งแตะนิ้วชี้) เพื่อยิงศัตรู</p>
+        
+        <div class="flex gap-4 mb-8">
+            <button onclick="startGame('easy')" class="px-6 py-3 bg-green-600 hover:bg-green-500 rounded-lg font-bold text-xl transition transform hover:scale-105 shadow-lg">Easy</button>
+            <button onclick="startGame('medium')" class="px-6 py-3 bg-yellow-600 hover:bg-yellow-500 rounded-lg font-bold text-xl transition transform hover:scale-105 shadow-lg">Medium</button>
+            <button onclick="startGame('hard')" class="px-6 py-3 bg-red-600 hover:bg-red-500 rounded-lg font-bold text-xl transition transform hover:scale-105 shadow-lg">Hard</button>
+        </div>
+
+        <div id="loading-text" class="hidden text-yellow-400 animate-pulse">กำลังโหลดระบบ AI และกล้อง... โปรดรอสักครู่</div>
+    </div>
+
+    <!-- เมนูจบเกม -->
+    <div id="game-over-menu" class="menu-container hidden">
+        <h1 class="text-6xl font-black mb-4 text-red-500">หมดเวลา!</h1>
+        <p class="text-2xl mb-8">คะแนนรวมของคุณ: <span id="final-score" class="text-yellow-400 font-bold text-4xl">0</span></p>
+        <button onclick="location.reload()" class="px-8 py-4 bg-blue-600 hover:bg-blue-500 rounded-lg font-bold text-2xl shadow-lg transition transform hover:scale-105">เล่นอีกครั้ง</button>
+    </div>
+
+    <script>
+        // --- ตัวแปรระบบเกม ---
+        let scene, camera, renderer;
+        let videoElement = document.getElementById('webcam-video');
+        let isGameRunning = false;
+        let score = 0;
+        let timeRemaining = 60;
+        let difficultyMultiplier = 1;
+        let gameTimerInterval;
+        let enemies = [];
+        let particles = [];
+        
+        // --- ตัวแปรสำหรับ Hand Tracking และปืน ---
+        let virtualGun;
+        let lastShootTime = 0;
+        const shootCooldown = 300; // มิลลิวินาที
+        let recoilOffset = 0;
+        let isHandDetected = false;
+        
+        // เพิ่มตัวแปรสำหรับเป้าเล็ง
+        let targetCrosshairX = window.innerWidth / 2;
+        let targetCrosshairY = window.innerHeight / 2;
+        let currentCrosshairX = window.innerWidth / 2;
+        let currentCrosshairY = window.innerHeight / 2;
+        let crosshairNdcX = 0;
+        let crosshairNdcY = 0;
+
+        // ระบบเสียง (Web Audio API เพื่อสร้างเสียงแบบไม่ต้องโหลดไฟล์)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'shoot') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'reload') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(600, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            } else if (type === 'explosion') {
+                // สร้างเสียงระเบิดแบบ Noise
+                const bufferSize = audioCtx.sampleRate * 0.5; // 0.5 วินาที
+                const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+                const data = buffer.getChannelData(0);
+                for (let i = 0; i < bufferSize; i++) {
+                    data[i] = Math.random() * 2 - 1;
+                }
+                const noise = audioCtx.createBufferSource();
+                noise.buffer = buffer;
+                const noiseFilter = audioCtx.createBiquadFilter();
+                noiseFilter.type = 'lowpass';
+                noiseFilter.frequency.value = 1000;
+                noise.connect(noiseFilter);
+                noiseFilter.connect(gain);
+                gain.gain.setValueAtTime(0.8, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+                noise.start();
+            }
+        }
+
+        // --- 1. เริ่มต้นกล้องและเกม ---
+        async function startGame(difficulty) {
+            document.getElementById('loading-text').classList.remove('hidden');
+            
+            // ขออนุญาต Sensor (สำหรับ iOS)
+            if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+                try {
+                    await DeviceMotionEvent.requestPermission();
+                } catch (e) {
+                    console.warn("Motion permission denied");
+                }
+            }
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            // ตั้งค่าความยาก
+            document.getElementById('level-display').innerText = difficulty.toUpperCase();
+            if (difficulty === 'easy') { difficultyMultiplier = 0.5; timeRemaining = 60; }
+            else if (difficulty === 'medium') { difficultyMultiplier = 1; timeRemaining = 45; }
+            else { difficultyMultiplier = 1.5; timeRemaining = 30; }
+
+            await initCamera();
+            initThreeJS();
+            await initMediaPipe();
+            
+            document.getElementById('main-menu').classList.add('hidden');
+            document.getElementById('ui-layer').classList.remove('hidden');
+            
+            isGameRunning = true;
+            updateUI();
+            
+            // เริ่มนับเวลา
+            gameTimerInterval = setInterval(() => {
+                timeRemaining--;
+                updateUI();
+                if (timeRemaining <= 0) endGame();
+            }, 1000);
+            
+            gameLoop();
+            spawnEnemyLoop();
+        }
+
+        async function initCamera() {
+            try {
+                // พยายามใช้กล้องหลังก่อน
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: false
+                });
+                videoElement.srcObject = stream;
+                return new Promise(resolve => {
+                    videoElement.onloadedmetadata = () => {
+                        videoElement.play();
+                        resolve();
+                    };
+                });
+            } catch (err) {
+                alert("ไม่สามารถเข้าถึงกล้องได้: " + err.message);
+            }
+        }
+
+        // --- 2. ตั้งค่าฉาก 3D (Three.js) ---
+        function initThreeJS() {
+            scene = new THREE.Scene();
+            
+            // ตั้งค่ากล้อง 3D
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('game-canvas'), alpha: true, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+
+            // แสงสว่าง
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(5, 10, 5);
+            scene.add(dirLight);
+
+            // สร้างปืนจำลองแบบ 3D แปะไว้หน้ากล้อง
+            const gunGeo = new THREE.BoxGeometry(0.1, 0.1, 0.5);
+            const gunMat = new THREE.MeshPhongMaterial({ color: 0x333333 });
+            virtualGun = new THREE.Mesh(gunGeo, gunMat);
+            virtualGun.position.set(0.3, -0.2, -0.5); // ตำแหน่งมุมขวาล่าง
+            virtualGun.visible = false; // ซ่อนไว้ก่อนจนกว่าจะเจอมือ
+            camera.add(virtualGun);
+            scene.add(camera); // นำกล้องใส่ scene เพื่อให้ child ติดไปด้วย
+
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 3. ระบบตรวจจับมือ (MediaPipe) ---
+        async function initMediaPipe() {
+            const hands = new Hands({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }});
+            
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.6,
+                minTrackingConfidence: 0.6
+            });
+
+            hands.onResults(onHandResults);
+
+            // ส่งเฟรมวิดีโอไปให้ MediaPipe ประมวลผลแบบวนลูป
+            async function processVideoFrame() {
+                if(isGameRunning) {
+                    await hands.send({image: videoElement});
+                }
+                requestAnimationFrame(processVideoFrame);
+            }
+            processVideoFrame();
+        }
+
+        function onHandResults(results) {
+            const statusEl = document.getElementById('hand-status');
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isHandDetected = true;
+                statusEl.innerText = "มือพร้อมยิง!";
+                statusEl.className = "absolute bottom-8 left-8 text-lg bg-black/50 p-2 rounded text-green-400";
+                
+                // แสดงปืนจำลอง 3D
+                virtualGun.visible = true;
+
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // ตรวจจับท่า "จีบนิ้ว" หรือ Pinch (นิ้วโป้งจุด 4, นิ้วชี้จุด 8)
+                const thumbTip = landmarks[4];
+                const indexTip = landmarks[8];
+                
+                // --- อัปเดตตำแหน่งเป้าเล็งตามนิ้วชี้ (สลับซ้ายขวาเพราะกล้องแบบกระจกเงา) ---
+                targetCrosshairX = (1 - indexTip.x) * window.innerWidth;
+                targetCrosshairY = indexTip.y * window.innerHeight;
+
+                // คำนวณระยะห่างระหว่างปลายนิ้วโป้งและนิ้วชี้
+                const distance = Math.sqrt(
+                    Math.pow(thumbTip.x - indexTip.x, 2) + 
+                    Math.pow(thumbTip.y - indexTip.y, 2)
+                );
+
+                // ถ้าระยะห่างน้อย แสดงว่ากำลังทำท่ายิง (จีบนิ้ว)
+                if (distance < 0.05) {
+                    attemptShoot();
+                }
+
+            } else {
+                isHandDetected = false;
+                statusEl.innerText = "ไม่พบมือ (ชูมือขึ้นมาหน้ากล้อง)";
+                statusEl.className = "absolute bottom-8 left-8 text-lg bg-black/50 p-2 rounded text-red-400";
+                virtualGun.visible = false;
+                
+                // เมื่อไม่เจอมือ ให้เป้าเล็งกลับไปอยู่ตรงกลาง
+                targetCrosshairX = window.innerWidth / 2;
+                targetCrosshairY = window.innerHeight / 2;
+            }
+        }
+
+        // --- 4. ระบบการยิงและ Reload ---
+        function attemptShoot() {
+            const now = Date.now();
+            if (now - lastShootTime < shootCooldown) return; // Cooldown
+            
+            lastShootTime = now;
+            updateUI();
+            executeShootEffect();
+            checkHit();
+        }
+
+        function executeShootEffect() {
+            playSound('shoot');
+            
+            // เอฟเฟกต์หน้าจอขาวแวบๆ (Muzzle Flash UI)
+            const flash = document.getElementById('flash-overlay');
+            flash.style.opacity = '0.5';
+            setTimeout(() => { flash.style.opacity = '0'; }, 50);
+
+            // Recoil (แรงถีบ)
+            recoilOffset = 0.1;
+            virtualGun.rotation.x = -0.2; // ปืนกระดก
+        }
+
+        function checkHit() {
+            // ยิง Raycast จากตำแหน่งของเป้าเล็งที่ขยับตามมือ
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(new THREE.Vector2(crosshairNdcX, crosshairNdcY), camera);
+
+            // เช็คการชนกับโมเดลศัตรู
+            const enemyMeshes = enemies.map(e => e.mesh);
+            const intersects = raycaster.intersectObjects(enemyMeshes);
+
+            if (intersects.length > 0) {
+                const hitMesh = intersects[0].object;
+                const enemyObj = enemies.find(e => e.mesh === hitMesh);
+                if (enemyObj) {
+                    enemyObj.takeDamage(50); // ดาเมจ
+                }
+            }
+        }
+
+        // --- 5. ระบบศัตรู (Enemy AI) ---
+        class Enemy {
+            constructor() {
+                this.hp = 100;
+                this.maxHp = 100;
+                this.isDead = false;
+
+                // สร้างโมเดล Drone ง่ายๆ
+                const group = new THREE.Group();
+                const bodyMat = new THREE.MeshPhongMaterial({ color: 0xff3333 });
+                const bodyGeo = new THREE.SphereGeometry(0.5, 16, 16);
+                const body = new THREE.Mesh(bodyGeo, bodyMat);
+                
+                const ringGeo = new THREE.TorusGeometry(0.7, 0.05, 8, 24);
+                const ringMat = new THREE.MeshPhongMaterial({ color: 0x555555 });
+                const ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.rotation.x = Math.PI / 2;
+                
+                group.add(body);
+                group.add(ring);
+
+                // --- แก้ไขจุดเกิดให้อยู่ในกรอบหน้าจอที่แสดงผล ---
+                // 1. สุ่มระยะห่างด้านหน้ากล้อง (แกน Z ติดลบ) 10-15 หน่วย
+                const zDist = -(10 + Math.random() * 5); 
+                
+                // 2. คำนวณความกว้างและความสูงของพื้นที่ที่มองเห็นได้ ณ ระยะ zDist
+                const vFOV = THREE.MathUtils.degToRad(camera.fov);
+                const visibleHeight = 2 * Math.tan(vFOV / 2) * Math.abs(zDist);
+                const visibleWidth = visibleHeight * camera.aspect;
+
+                // 3. สุ่มตำแหน่งให้อยู่ภายในระยะ 90% ของหน้าจอ เพื่อไม่ให้เกิดหลุดขอบ
+                const randomX = (Math.random() - 0.5) * (visibleWidth * 0.9);
+                const randomY = (Math.random() - 0.5) * (visibleHeight * 0.9);
+
+                group.position.set(randomX, randomY, zDist);
+                
+                scene.add(group);
+                this.mesh = group; // ใช้ group ในการอ้างอิงตำแหน่งหลัก แต่อาจต้องใส่ raycast ให้ body
+                // ให้ body เป็นตัวรับ raycast ได้ง่าย
+                this.mesh = body;
+                this.mesh.parentGroup = group;
+                scene.add(group);
+
+                // สร้าง UI หลอดเลือดบนหน้าจอ HTML
+                this.uiElement = document.createElement('div');
+                this.uiElement.className = 'enemy-health';
+                this.uiElement.innerHTML = '<div class="enemy-health-bar"></div>';
+                document.getElementById('ui-layer').appendChild(this.uiElement);
+                this.barElement = this.uiElement.querySelector('.enemy-health-bar');
+            }
+
+            update(delta) {
+                if (this.isDead) return;
+
+                // หันหน้าเข้าหากล้อง และเคลื่อนที่เข้าหา (0,0,0)
+                const speed = 2 * difficultyMultiplier * delta;
+                const dir = new THREE.Vector3().subVectors(camera.position, this.mesh.parentGroup.position).normalize();
+                this.mesh.parentGroup.position.add(dir.multiplyScalar(speed));
+                
+                // ทำให้วงแหวนหมุน
+                this.mesh.parentGroup.children[1].rotation.z += 0.05;
+
+                // อัปเดตตำแหน่ง UI หลอดเลือดให้ตรงกับ 3D
+                const screenPos = this.mesh.parentGroup.position.clone();
+                screenPos.project(camera);
+
+                if (screenPos.z > 1) { // อยู่หลังกล้อง
+                    this.uiElement.style.display = 'none';
+                } else {
+                    this.uiElement.style.display = 'block';
+                    const x = (screenPos.x * .5 + .5) * window.innerWidth;
+                    const y = (screenPos.y * -.5 + .5) * window.innerHeight;
+                    // ให้หลอดเลือดอยู่เหนือโมเดลนิดหน่อย
+                    this.uiElement.style.left = `${x}px`;
+                    this.uiElement.style.top = `${y - 40}px`;
+                }
+
+                // ถ้าศัตรูถึงตัวผู้เล่น (ชน)
+                if (this.mesh.parentGroup.position.length() < 1.5) {
+                    this.die();
+                    // ลดเวลาเป็นบทลงโทษ
+                    timeRemaining -= 5;
+                    updateUI();
+                    
+                    // กระพริบจอแดง
+                    const flash = document.getElementById('flash-overlay');
+                    flash.style.background = 'red';
+                    flash.style.opacity = '0.5';
+                    setTimeout(() => { 
+                        flash.style.opacity = '0'; 
+                        setTimeout(() => flash.style.background = 'white', 100);
+                    }, 100);
+                }
+            }
+
+            takeDamage(amt) {
+                this.hp -= amt;
+                this.barElement.style.width = `${(this.hp / this.maxHp) * 100}%`;
+                
+                // กระพริบสีเป็นสีขาวเมื่อโดนยิง
+                const body = this.mesh;
+                body.material.color.setHex(0xffffff);
+                setTimeout(() => { if(!this.isDead) body.material.color.setHex(0xff3333); }, 100);
+
+                if (this.hp <= 0) {
+                    score += 100 * difficultyMultiplier;
+                    updateUI();
+                    this.die();
+                }
+            }
+
+            die() {
+                this.isDead = true;
+                playSound('explosion');
+                createExplosion(this.mesh.parentGroup.position);
+                scene.remove(this.mesh.parentGroup);
+                if (this.uiElement.parentNode) {
+                    this.uiElement.parentNode.removeChild(this.uiElement);
+                }
+            }
+        }
+
+        function spawnEnemyLoop() {
+            if (!isGameRunning) return;
+            
+            // ลดโอกาสเกิดศัตรูพร้อมกันหลายตัวลง
+            let spawnCount = 1;
+            if (score > 1000 && Math.random() < 0.2) spawnCount = 2; // โอกาส 20% เมื่อคะแนนเกิน 1000
+            if (score > 2500 && Math.random() < 0.1) spawnCount = 3; // โอกาส 10% เมื่อคะแนนเกิน 2500
+
+            for (let i = 0; i < spawnCount; i++) {
+                enemies.push(new Enemy());
+            }
+
+            // เพิ่มระยะเวลาการเกิดให้ช้าลง (เริ่มที่ 2.5 วิ ลดลงช้ากว่าเดิม และถี่สุดที่ 1 วินาที)
+            const spawnRate = Math.max(1000, 2500 - (score * 1.5) - (difficultyMultiplier * 300));
+            setTimeout(spawnEnemyLoop, spawnRate);
+        }
+
+        // --- 6. ระบบเอฟเฟกต์ (Particles) ---
+        function createExplosion(position) {
+            const particleCount = 20;
+            const geo = new THREE.BufferGeometry();
+            const posArray = new Float32Array(particleCount * 3);
+            const velocities = [];
+
+            for(let i=0; i<particleCount; i++) {
+                posArray[i*3] = position.x;
+                posArray[i*3+1] = position.y;
+                posArray[i*3+2] = position.z;
+                
+                velocities.push({
+                    x: (Math.random() - 0.5) * 0.2,
+                    y: (Math.random() - 0.5) * 0.2,
+                    z: (Math.random() - 0.5) * 0.2
+                });
+            }
+            geo.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+            const mat = new THREE.PointsMaterial({color: 0xffaa00, size: 0.2});
+            const points = new THREE.Points(geo, mat);
+            scene.add(points);
+            particles.push({ mesh: points, velocities: velocities, life: 1.0 });
+        }
+
+        // --- 7. Game Loop ลูปหลักของเกม ---
+        const clock = new THREE.Clock();
+
+        function gameLoop() {
+            if (!isGameRunning) return;
+            requestAnimationFrame(gameLoop);
+
+            const delta = clock.getDelta();
+
+            // --- จัดการการเคลื่อนที่ของเป้าเล็ง (Crosshair) แบบสมูท ---
+            currentCrosshairX += (targetCrosshairX - currentCrosshairX) * 0.2;
+            currentCrosshairY += (targetCrosshairY - currentCrosshairY) * 0.2;
+            
+            // อัปเดต UI เป้าเล็ง
+            const crosshairEl = document.getElementById('crosshair');
+            crosshairEl.style.left = `${currentCrosshairX}px`;
+            crosshairEl.style.top = `${currentCrosshairY}px`;
+
+            // คำนวณพิกัด NDC (Normalized Device Coordinates) สำหรับระบบ 3D Raycast
+            crosshairNdcX = (currentCrosshairX / window.innerWidth) * 2 - 1;
+            crosshairNdcY = -(currentCrosshairY / window.innerHeight) * 2 + 1;
+
+            // อัปเดตศัตรู
+            enemies.forEach((enemy, index) => {
+                enemy.update(delta);
+            });
+            enemies = enemies.filter(e => !e.isDead);
+
+            // อัปเดต Particles ระเบิด
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.life -= delta * 2;
+                if (p.life <= 0) {
+                    scene.remove(p.mesh);
+                    particles.splice(i, 1);
+                    continue;
+                }
+                
+                const positions = p.mesh.geometry.attributes.position.array;
+                for(let j=0; j<p.velocities.length; j++) {
+                    positions[j*3] += p.velocities[j].x;
+                    positions[j*3+1] += p.velocities[j].y;
+                    positions[j*3+2] += p.velocities[j].z;
+                }
+                p.mesh.geometry.attributes.position.needsUpdate = true;
+                p.mesh.material.opacity = p.life;
+                p.mesh.material.transparent = true;
+            }
+
+            // จัดการ Recoil กล้อง
+            if (recoilOffset > 0) {
+                camera.position.y += recoilOffset * 0.1;
+                camera.rotation.x += recoilOffset * 0.05;
+                recoilOffset -= delta * 2;
+            } else {
+                // ค่อยๆ กลับสู่ศูนย์
+                camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0, 0.1);
+                camera.rotation.x = THREE.MathUtils.lerp(camera.rotation.x, 0, 0.1);
+            }
+
+            // จัดการให้ปืนขยับตามเป้าเล็งและกลับสู่จุดเดิม
+            if(virtualGun) {
+                // ให้ปืนหันตามเป้าเล็งเล็กน้อย
+                const targetGunX = crosshairNdcX * 0.5 + 0.3;
+                const targetGunY = crosshairNdcY * 0.5 - 0.2;
+                virtualGun.position.x += (targetGunX - virtualGun.position.x) * 0.1;
+                virtualGun.position.y += (targetGunY - virtualGun.position.y) * 0.1;
+                
+                virtualGun.rotation.x = THREE.MathUtils.lerp(virtualGun.rotation.x, 0, 0.1);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function updateUI() {
+            document.getElementById('score-display').innerText = score;
+            document.getElementById('time-display').innerText = Math.max(0, timeRemaining);
+        }
+
+        function endGame() {
+            isGameRunning = false;
+            clearInterval(gameTimerInterval);
+            
+            document.getElementById('ui-layer').classList.add('hidden');
+            document.getElementById('game-over-menu').classList.remove('hidden');
+            document.getElementById('final-score').innerText = score;
+        }
+
+    </script>
+</body>
+</html>
